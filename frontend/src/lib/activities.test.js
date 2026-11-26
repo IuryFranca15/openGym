@@ -75,14 +75,31 @@ describe('activities: from the health store', () => {
   it('takes a run from Strava, with its day and minutes', () => {
     expect(activityFromHealth(rec, {}, 'hc', now)).toMatchObject({ d: '2026-11-02', sport: 'run', min: 42, src: 'hc' })
   })
-  it('skips openGym\'s own, strength, gym cardio, walks, short ones and the future', () => {
+  it('skips openGym\'s own, strength, gym cardio, short ones and the future', () => {
     expect(isOwnRecord({ origin: 'ch.duartesantos.opengym' })).toBe(true)
     expect(isOwnRecord({ origin: 'ch.opengym.app.watchkitapp' })).toBe(true)
     expect(isOwnRecord({ clientId: 'opengym-w-1' })).toBe(true)
     expect(activityFromHealth({ ...rec, origin: 'ch.opengym.app' }, {}, 'ah', now)).toBe(null)
-    for (const sport of ['strength', 'gym', 'walk']) expect(activityFromHealth({ ...rec, sport }, {}, 'hc', now)).toBe(null)
+    for (const sport of ['strength', 'gym']) expect(activityFromHealth({ ...rec, sport }, {}, 'hc', now)).toBe(null)
     expect(activityFromHealth({ ...rec, end: rec.start + 3 * 60e3 }, {}, 'hc', now)).toBe(null)
     expect(activityFromHealth(rec, {}, 'hc', at('2026-11-01'))).toBe(null)
+  })
+  it('takes a Health Connect walk of ten minutes or more, with steps and energy', () => {
+    const walk = { ...rec, sport: 'walk', end: rec.start + 10 * 60e3, steps: 1180, kcal: 52.6 }
+    expect(activityFromHealth(walk, {}, 'hc', now)).toMatchObject({ sport: 'walk', min: 10, steps: 1180, kcal: 53 })
+    expect(activityFromHealth({ ...walk, end: walk.end - 1 }, {}, 'hc', now)).toBe(null)
+    expect(activityFromHealth(walk, {}, 'ah', now)).toBe(null)
+  })
+  it('fills in steps and energy that sync later, but not on a removed walk', () => {
+    const walk = { ...rec, sport: 'walk' }
+    const S = {}
+    const [id] = mergeHealthActivities(S, [walk], { src: 'hc', now })
+    expect(mergeHealthActivities(S, [{ ...walk, steps: 4000, kcal: 180 }], { src: 'hc', now })).toEqual([id])
+    expect(activitiesOf(S)[0]).toMatchObject({ steps: 4000, kcal: 180 })
+    expect(mergeHealthActivities(S, [{ ...walk, steps: 3000 }], { src: 'hc', now })).toEqual([])
+    S.activities = withActivity(S.activities, id, null, now)
+    expect(mergeHealthActivities(S, [{ ...walk, steps: 5000 }], { src: 'hc', now })).toEqual([])
+    expect(activitiesOf(S)).toEqual([])
   })
   it('skips one that lies over a workout logged here (the treadmill the watch also saved)', () => {
     const S = { workouts: [{ id: 'w', d: '2026-11-02', start: rec.start - 10 * 60e3, end: rec.end + 5 * 60e3 }] }
@@ -145,4 +162,3 @@ describe('activities: imports', () => {
     expect(mergeImportedActivities(S, activities)).toBe(0)
   })
 })
-

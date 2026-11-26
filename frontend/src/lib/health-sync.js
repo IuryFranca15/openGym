@@ -292,6 +292,8 @@ export const VITAL_READS = ['sleep', 'restingHeartRate', 'hrv', 'steps']
 // Sport (v1.4.5, gm-hooks, lib/activities.js): other apps' workouts (a run from Strava or the watch,
 // a padel match) as activities. One permission: the store's exercise sessions / workouts.
 export const SPORT_READS = ['exercise']
+// Health Connect only: each walk's steps and energy. Optional, the sessions come in without them.
+export const WALK_READS = ['steps', 'totalCalories']
 const readKey = kind => (kind === 'hr' ? 'readHr' : kind === 'body' ? 'readBody' : kind === 'vitals' ? 'readVitals' : kind === 'sport' ? 'readSport' : 'readWeight')
 const anyRead = h => !!(h && (h.readHr || h.readWeight || h.readBody || h.readVitals || h.readSport))
 
@@ -307,7 +309,7 @@ export async function enableRead(kind, getState, { apply = null } = {}) {
   const perm = kind === 'hr' ? 'heartRate' : kind === 'body' ? 'body' : kind === 'vitals' ? 'vitals' : kind === 'sport' ? 'exercise' : 'weight'
   // The history permission only where Health Connect has it (status says so); Apple Health has none.
   const history = kind === 'weight' && p.platform !== 'ios' && st.history === true
-  const read = kind === 'body' ? BODY_READS : kind === 'vitals' ? VITAL_READS : kind === 'sport' ? SPORT_READS : history ? [perm, 'history'] : [perm]
+  const read = kind === 'body' ? BODY_READS : kind === 'vitals' ? VITAL_READS : kind === 'sport' ? (p.platform === 'ios' ? SPORT_READS : [...SPORT_READS, ...WALK_READS]) : history ? [perm, 'history'] : [perm]
   const res = await p.HC.requestPermissions({ read, write: [] }).catch(() => null)
   // Apple Health never says whether reading was allowed (that it was refused is itself private):
   // `read` is then missing, and a refusal just reads nothing. Body composition: any one of them.
@@ -316,6 +318,8 @@ export async function enableRead(kind, getState, { apply = null } = {}) {
   const h = await loadHealth()
   const out = { ...h, [readKey(kind)]: true, readError: null }
   if (kind === 'weight') out.wHistory = history && res.read?.history === true
+  // Switched on (again): look at the last 30 days anew, so newly allowed data reaches them.
+  if (kind === 'sport') out.sCursor = 0
   await saveHealth(out)
   told(out)
   if (getState) await readHealth(getState, { force: true, apply }).catch(() => {})

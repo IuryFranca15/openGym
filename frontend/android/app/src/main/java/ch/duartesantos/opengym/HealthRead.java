@@ -97,6 +97,8 @@ final class HealthRead {
             case "steps": return "android.permission.health.READ_STEPS";
             // Sport (v1.4.5, gm-hooks): other apps' exercise sessions, as activities.
             case "exercise": return "android.permission.health.READ_EXERCISE";
+            // A walk's energy, as the watch's app saved it.
+            case "totalCalories": return "android.permission.health.READ_TOTAL_CALORIES_BURNED";
             // Not a data type: data older than 30 days before the first grant (#801).
             case "history": return "android.permission.health.READ_HEALTH_DATA_HISTORY";
             default: return null;

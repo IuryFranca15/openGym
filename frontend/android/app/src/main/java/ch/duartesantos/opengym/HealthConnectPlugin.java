@@ -3,6 +3,7 @@ package ch.duartesantos.opengym;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.util.Log;
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.contract.ActivityResultContract;
 import androidx.health.connect.client.HealthConnectClient;
@@ -22,6 +23,11 @@ import androidx.health.connect.client.records.SleepSessionRecord;
 import androidx.health.connect.client.records.RestingHeartRateRecord;
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord;
 import androidx.health.connect.client.records.StepsRecord;
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord;
+import androidx.health.connect.client.aggregate.AggregateMetric;
+import androidx.health.connect.client.aggregate.AggregationResult;
+import androidx.health.connect.client.request.AggregateRequest;
+import androidx.health.connect.client.units.Energy;
 import androidx.health.connect.client.aggregate.AggregationResultGroupedByPeriod;
 import androidx.health.connect.client.request.AggregateGroupByPeriodRequest;
 import androidx.health.connect.client.records.metadata.Metadata;
@@ -114,6 +120,8 @@ public class HealthConnectPlugin extends Plugin {
     private static final String READ_STEPS = "android.permission.health.READ_STEPS";
     // Sport (v1.4.5, gm-hooks): other apps' exercise sessions, read as activities (lib/activities.js).
     private static final String READ_EXERCISE = "android.permission.health.READ_EXERCISE";
+    // The steps and energy of each imported walk.
+    private static final String READ_TOTAL_CALORIES = "android.permission.health.READ_TOTAL_CALORIES_BURNED";
     // Records per page when reading, and pages at most: a few hours of heart rate fit easily.
     private static final int PAGE = 1000;
     private static final int MAX_PAGES = 50;
@@ -524,7 +532,8 @@ public class HealthConnectPlugin extends Plugin {
         worker.execute(() -> {
             try {
                 JSArray records = new JSArray();
-                if (granted().contains(READ_EXERCISE)) {
+                Set<String> got = granted();
+                if (got.contains(READ_EXERCISE)) {
                     for (ExerciseSessionRecord r : read(ExerciseSessionRecord.class, TimeRangeFilter.after(Instant.ofEpochMilli(since)))) {
                         Metadata m = r.getMetadata();
                         JSObject o = new JSObject();
@@ -535,6 +544,11 @@ public class HealthConnectPlugin extends Plugin {
                         if (r.getTitle() != null) o.put("title", r.getTitle());
                         o.put("origin", m.getDataOrigin().getPackageName());
                         if (m.getClientRecordId() != null) o.put("clientId", m.getClientRecordId());
+                        // Only the walks JS will take (ten minutes or more): one query each.
+                        if ("walk".equals(HealthRead.sportName(r.getExerciseType()))
+                                && Duration.between(r.getStartTime(), r.getEndTime()).toMinutes() >= 10) {
+                            addTotals(o, r, got);
+                        }
                         records.put(o);
                     }
                 }
@@ -547,6 +561,35 @@ public class HealthConnectPlugin extends Plugin {
                 call.reject(String.valueOf(e.getMessage()), "failed");
             }
         });
+    }
+
+    // The steps and energy the session's own app saved over its time. Filtered to that app, so a
+    // phone and a watch app counting the same walk are not added together. A query that fails
+    // leaves its number out and keeps the walk.
+    private void addTotals(JSObject o, ExerciseSessionRecord r, Set<String> got) throws InterruptedException {
+        Set<AggregateMetric<?>> metrics = new HashSet<>();
+        if (got.contains(READ_STEPS)) metrics.add(StepsRecord.COUNT_TOTAL);
+        if (got.contains(READ_TOTAL_CALORIES)) metrics.add(TotalCaloriesBurnedRecord.ENERGY_TOTAL);
+        if (metrics.isEmpty()) return;
+        try {
+            AggregateRequest req = new AggregateRequest(metrics,
+                    TimeRangeFilter.between(r.getStartTime(), r.getEndTime()),
+                    Collections.singleton(r.getMetadata().getDataOrigin()));
+            AggregationResult res = (AggregationResult) BuildersKt.runBlocking(
+                    EmptyCoroutineContext.INSTANCE, (scope, cont) -> client().aggregate(req, cont));
+            if (metrics.contains(StepsRecord.COUNT_TOTAL)) {
+                Long steps = res.get(StepsRecord.COUNT_TOTAL);
+                if (steps != null && steps > 0) o.put("steps", steps.longValue());
+            }
+            if (metrics.contains(TotalCaloriesBurnedRecord.ENERGY_TOTAL)) {
+                Energy energy = res.get(TotalCaloriesBurnedRecord.ENERGY_TOTAL);
+                if (energy != null && energy.getKilocalories() > 0) o.put("kcal", energy.getKilocalories());
+            }
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            Log.w("HealthConnect", "walk totals: " + e.getMessage());
+        }
     }
 
     private static JSObject span(Instant s, Instant e, int awake) {

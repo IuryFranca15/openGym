@@ -25,14 +25,14 @@
 import { NOTE_MAX } from './history.js'
 import { hashId } from './weigh-ins.js'
 
-export const SPORTS = ['run', 'ride', 'swim', 'hike', 'row', 'ski', 'football', 'racket', 'ball', 'climb', 'fight', 'yoga', 'dance', 'other']
+export const SPORTS = ['run', 'walk', 'ride', 'swim', 'hike', 'row', 'ski', 'football', 'racket', 'ball', 'climb', 'fight', 'yoga', 'dance', 'other']
 export const SPORT_LABEL = {
-  run: 'Run', ride: 'Ride', swim: 'Swim', hike: 'Hike', row: 'Rowing', ski: 'Skiing', football: 'Football',
+  run: 'Run', walk: 'Walk', ride: 'Ride', swim: 'Swim', hike: 'Hike', row: 'Rowing', ski: 'Skiing', football: 'Football',
   racket: 'Racket sports', ball: 'Ball games', climb: 'Climbing', fight: 'Boxing & martial arts', yoga: 'Yoga & pilates',
   dance: 'Dance', other: 'Other sport',
 }
 export const SPORT_ICON = {
-  run: 'figureRun', ride: 'bike', swim: 'swim', hike: 'tree', row: 'arm', ski: 'snowflake', football: 'target',
+  run: 'figureRun', walk: 'person', ride: 'bike', swim: 'swim', hike: 'tree', row: 'arm', ski: 'snowflake', football: 'target',
   racket: 'bolt', ball: 'trophy', climb: 'pullup', fight: 'boxing', yoga: 'stretch', dance: 'sparkles', other: 'flag',
 }
 // The durations the sheet offers in one tap, in minutes.
@@ -48,6 +48,7 @@ const TITLE_MAX = 80
 // per muscle, like a workout.
 export const SPORT_LOAD = {
   run: { sets: 3, muscles: { calves: 0.8, quadriceps: 0.6, hamstring: 0.5, gluteal: 0.5, 'hip-flexors': 0.3 } },
+  walk: { sets: 0.5, muscles: { calves: 0.5, quadriceps: 0.3, gluteal: 0.3 } },
   ride: { sets: 2.5, muscles: { quadriceps: 0.9, gluteal: 0.5, hamstring: 0.3, calves: 0.3 } },
   swim: { sets: 2, muscles: { lats: 0.7, 'front-delts': 0.4, 'side-delts': 0.3, triceps: 0.3, 'upper-back': 0.3 } },
   hike: { sets: 1.5, muscles: { quadriceps: 0.6, gluteal: 0.6, calves: 0.5, hamstring: 0.3 } },
@@ -66,6 +67,12 @@ export const SPORT_LOAD = {
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v)
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 const roundKm = v => Math.round(v * 100) / 100
+// A watch's step count and energy for one session: a positive whole number under the ceiling, else 0.
+const STEPS_MAX = 200000
+const KCAL_MAX = 20000
+const count = (v, max) => { const n = Math.round(Number(v)); return n > 0 && n < max ? n : 0 }
+// Shorter walks are left in the health store.
+export const WALK_MIN_MS = 10 * 60e3
 
 /** One stored entry read back: { d, sport, min, km?, at?, title?, src } or null for a cleared or broken one. */
 export function readActivity(entry) {
@@ -77,9 +84,13 @@ export function readActivity(entry) {
   const at = Number(entry.at)
   const title = typeof entry.title === 'string' ? entry.title.trim().slice(0, TITLE_MAX) : ''
   const note = typeof entry.note === 'string' ? entry.note.trim().slice(0, NOTE_MAX) : ''
+  const steps = count(entry.steps, STEPS_MAX)
+  const kcal = count(entry.kcal, KCAL_MAX)
   return {
     d: entry.d, sport, min: Math.min(ACTIVITY_MIN_MAX, min),
     ...(km > 0 && km < 1000 ? { km: roundKm(km) } : {}),
+    ...(steps ? { steps } : {}),
+    ...(kcal ? { kcal } : {}),
     ...(at > 0 ? { at } : {}),
     ...(title ? { title } : {}),
     ...(note ? { note } : {}),
@@ -168,9 +179,10 @@ export function activityStimuli(S, now = Date.now(), windowMs = 30 * 86400e3) {
 /* ----------------------------------------------------------- from elsewhere ---- */
 
 // The names the native readWorkouts answer with (HealthConnectPlugin.java / AppleHealthPlugin.swift
-// sportName): the sports above, plus three that are not activities. 'strength' and 'gym' (an
+// sportName): the sports above, plus two that are not activities. 'strength' and 'gym' (an
 // elliptical, a stair machine, a treadmill, a spin bike, HIIT) belong in a workout, where openGym
-// logs them itself; 'walk' would bring every stroll a watch noticed.
+// logs them itself. 'walk' is listed too and stays out of imports and Apple Health; from Health
+// Connect a walk of WALK_MIN_MS or more is taken (activityFromHealth).
 export const NOT_ACTIVITY = new Set(['strength', 'gym', 'walk'])
 
 // openGym's own records in the hub, and the watch app's: never read back as activities.
@@ -194,39 +206,51 @@ function overlapsWorkout(S, start, end) {
 const isoLocal = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 
 /**
- * One workout record from the health store (`{ id, sport, start, end, title?, km?, origin?, clientId? }`)
- * as an activity, or null when it is not one: openGym's own, strength or gym cardio, a walk, under
- * five minutes, in the future, or over a workout logged here.
+ * One workout record from the health store (`{ id, sport, start, end, title?, km?, steps?, kcal?,
+ * origin?, clientId? }`) as an activity, or null when it is not one: openGym's own, strength or gym
+ * cardio, under five minutes (a walk: under ten, or not from Health Connect), in the future, or over
+ * a workout logged here.
  */
 export function activityFromHealth(rec, S, src, now = Date.now()) {
   if (!rec || isOwnRecord(rec)) return null
   const sport = String(rec.sport || '')
-  if (NOT_ACTIVITY.has(sport)) return null
+  const walk = sport === 'walk' && src === 'hc'
+  if (NOT_ACTIVITY.has(sport) && !walk) return null
   const start = Number(rec.start), end = Number(rec.end)
   if (!(start > 0) || !(end > start) || end > now + 60e3) return null
+  if (walk && end - start < WALK_MIN_MS) return null
   const min = Math.round((end - start) / 60e3)
   if (min < 5) return null
   if (overlapsWorkout(S, start, end)) return null
-  return readActivity({ d: isoLocal(start), sport: SPORTS.includes(sport) ? sport : 'other', min, at: start, km: Number(rec.km) || 0, title: typeof rec.title === 'string' ? rec.title : '', src })
+  return readActivity({ d: isoLocal(start), sport: SPORTS.includes(sport) ? sport : 'other', min, at: start, km: Number(rec.km) || 0, steps: rec.steps, kcal: rec.kcal, title: typeof rec.title === 'string' ? rec.title : '', src })
 }
 
 /**
  * Health-store workouts into S.activities (mutates S): new ones added, nothing removed, a removed one
- * (a stamped empty entry) never brought back, one already here left as it is. Returns the ids added.
+ * (a stamped empty entry) never brought back. One already here keeps what it says, except that its
+ * steps and energy grow when the watch syncs more of them later. Returns the ids added or updated.
  */
 export function mergeHealthActivities(S, records, { src, now = Date.now() } = {}) {
   const map = isMap(S.activities) ? S.activities : {}
-  const added = []
+  const changed = []
   for (const rec of Array.isArray(records) ? records : []) {
     const a = activityFromHealth(rec, S, src, now)
     if (!a) continue
     const id = healthActivityId(rec, src)
-    if (Object.hasOwn(map, id)) continue
-    map[id] = { ...a, _ts: now }
-    added.push(id)
+    if (!Object.hasOwn(map, id)) {
+      map[id] = { ...a, _ts: now }
+    } else {
+      const had = readActivity(map[id])
+      if (!had) continue   // removed here
+      const more = {}
+      for (const k of ['steps', 'kcal']) if (a[k] > (had[k] || 0)) more[k] = a[k]
+      if (!Object.keys(more).length) continue
+      map[id] = { ...map[id], ...more, _ts: now }
+    }
+    changed.push(id)
   }
-  if (added.length) S.activities = map
-  return added
+  if (changed.length) S.activities = map
+  return changed
 }
 
 /* -------------------------------------------------------------- by its name ---- */
